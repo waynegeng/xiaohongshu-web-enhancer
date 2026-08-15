@@ -1,11 +1,17 @@
 // ==UserScript==
 // @name         小红书网页版体验增强
 // @name:en      Xiaohongshu Web Enhancer
-// @namespace    https://github.com/xhs-web-enhancer
-// @version      1.7.1
+// @namespace    https://github.com/waynegeng/xiaohongshu-web-enhancer
+// @version      1.8.0
 // @description  自定义侧边栏、隐藏推荐标签、视频自动倍速、自动开启声音，右上角折叠式设置面板
 // @description:en  Custom sidebar & recommendation tabs, auto video speed, auto unmute, collapsible settings panel
-// @author       You
+// @author       waynegeng
+// @homepageURL  https://github.com/waynegeng/xiaohongshu-web-enhancer
+// @supportURL   https://github.com/waynegeng/xiaohongshu-web-enhancer/issues
+// @source       https://github.com/waynegeng/xiaohongshu-web-enhancer
+// @downloadURL  https://raw.githubusercontent.com/waynegeng/xiaohongshu-web-enhancer/main/xiaohongshu-enhancer.user.js
+// @updateURL    https://raw.githubusercontent.com/waynegeng/xiaohongshu-web-enhancer/main/xiaohongshu-enhancer.user.js
+// @icon         https://www.xiaohongshu.com/favicon.ico
 // @match        https://www.xiaohongshu.com/*
 // @match        http://www.xiaohongshu.com/*
 // @grant        GM_getValue
@@ -19,7 +25,7 @@
 (function () {
   'use strict';
 
-  console.log('[XHS-Enh] 脚本已加载 (v1.7.1)');
+  console.log('[XHS-Enh] 脚本已加载 (v1.8.0)');
 
   /* ============================================================
    * 1. 常量与默认设置

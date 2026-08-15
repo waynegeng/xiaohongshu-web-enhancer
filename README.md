@@ -24,7 +24,10 @@
 ## 📦 安装
 
 1. 安装浏览器扩展 [Tampermonkey](https://www.tampermonkey.net/)（或 Violentmonkey）
-2. 打开 Tampermonkey 管理面板 →「新建脚本」，删除默认内容后粘贴 `xiaohongshu-enhancer.user.js` 的完整代码并保存
+2. 安装脚本（任选其一）：
+   - **直链安装（推荐）**：浏览器打开 <https://raw.githubusercontent.com/waynegeng/xiaohongshu-web-enhancer/main/xiaohongshu-enhancer.user.js>，Tampermonkey 会弹出安装确认页，点「安装」即可；脚本头部已配置 `@updateURL`，后续版本可自动检查更新
+   - **从 URL 导入**：Tampermonkey 管理面板 →「实用工具」→「从 URL 安装」，填入上面的 raw 链接
+   - **手动粘贴**：新建脚本，删除默认内容后粘贴 `xiaohongshu-enhancer.user.js` 的完整代码并保存
    - 或将 `.user.js` 文件直接拖入浏览器 Tampermonkey 管理页
 3. 打开 <https://www.xiaohongshu.com>，右上角出现红色 ⚙ 齿轮按钮即为安装成功
 
@@ -64,12 +67,35 @@
 - 推荐标签识别采用「**已知标签名精确匹配 + channel 类名短文本兜底**」策略，排除帖子标题、作者名、点赞数等噪音
 - 视频功能兼容小红书使用的 **xgplayer** 播放器：监听 `play` 事件应用倍速与取消静音，并周期性兜底防止播放器重置倍速
 
+## 🚀 发布到 Greasy Fork
+
+脚本头部已包含完整的 UserScript 元数据（`@name` / `@namespace` / `@version` / `@description` / `@match` / `@grant` / `@license` / `@icon` 等），满足 Greasy Fork 的提交要求，发布步骤：
+
+1. 注册 / 登录 <https://greasyfork.org>
+2. 打开「提交脚本」页面：<https://greasyfork.org/zh-CN/scripts/new>
+3. 填写基本信息：
+   - **名称**：小红书网页版体验增强
+   - **描述**：自定义侧边栏、隐藏推荐标签、视频自动倍速、自动开启声音
+   - **许可证**：MIT
+4. 「代码」来源建议填**同步 URL**：`https://raw.githubusercontent.com/waynegeng/xiaohongshu-web-enhancer/main/xiaohongshu-enhancer.user.js`
+   （或直接粘贴代码，之后手动同步）
+5. 提交后，以后每次在本仓库更新代码，到脚本页面的「代码」标签点「同步」，或启用自动同步
+
+> 提示：每次发布更新请**递增 `@version` 版本号**（如 1.8.0 → 1.8.1），Greasy Fork 与 Tampermonkey 才会提示用户更新；`@namespace` 需保持唯一且不变。
+
+## 👤 开发者信息
+
+- 开发者：**waynegeng**
+- 源码仓库：<https://github.com/waynegeng/xiaohongshu-web-enhancer>
+- 问题反馈：[Issues](https://github.com/waynegeng/xiaohongshu-web-enhancer/issues)
+
 ## ⚠️ 免责声明
 
 本脚本仅供个人学习与技术交流使用，请遵守小红书平台的服务条款与相关法律法规。因使用本脚本产生的一切后果由使用者自行承担。
 
 ## 📝 更新日志
 
+- **v1.8.0** — 补充开发者信息与仓库关联（作者 waynegeng、首页/更新/图标地址）；新增 Greasy Fork 发布指引与 Topics
 - **v1.7.1** — 微调设置按钮位置
 - **v1.7.0** — 修复推荐标签重复/串味与漏扫问题；新增「隐藏整行推荐标签」开关
 - **v1.6.0** — 修复标签扫描混入帖子标题；移除折叠侧边栏功能
