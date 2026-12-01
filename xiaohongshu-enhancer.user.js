@@ -2,7 +2,7 @@
 // @name         小红书网页版体验增强
 // @name:en      Xiaohongshu Web Enhancer
 // @namespace    https://github.com/waynegeng/xiaohongshu-web-enhancer
-// @version      1.8.0
+// @version      1.8.1
 // @description  自定义侧边栏、隐藏推荐标签、视频自动倍速、自动开启声音，右上角折叠式设置面板
 // @description:en  Custom sidebar & recommendation tabs, auto video speed, auto unmute, collapsible settings panel
 // @author       waynegeng
@@ -17,7 +17,7 @@
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
-// @run-at       document-end
+// @run-at       document-start
 // @noframes
 // @license      MIT
 // ==/UserScript==
@@ -25,7 +25,7 @@
 (function () {
   'use strict';
 
-  console.log('[XHS-Enh] 脚本已加载 (v1.8.0)');
+  console.log('[XHS-Enh] 脚本已加载 (v1.8.1)');
 
   /* ============================================================
    * 1. 常量与默认设置
@@ -102,82 +102,94 @@
    * 3. 侧边栏：定位 / 隐藏项目 / 自定义链接
    * ============================================================ */
 
-  // 侧边栏真实结构（用户提供）：
-  //   li(行) > a.link-wrapper > [svg图标, span.channel(文字), 角标(如 "ai")…]
-  // 定位侧边栏根：从第一个 a.link-wrapper 向上回溯，取最外层仍满足
-  // “窄且高”（宽 ≤ 320px 且高 ≥ 200px）的容器，避免误伤整页容器。
-  function findSidebarRoot() {
-    const link = document.querySelector('a.link-wrapper');
-    if (!link) return null;
-    let best = null;
-    let cur = link.parentElement;
-    while (cur && cur !== document.body && cur !== document.documentElement) {
-      const r = cur.getBoundingClientRect();
-      if (r.width > 0 && r.width <= 320 && r.height >= 200) best = cur;
-      cur = cur.parentElement;
+  // 搜索结果页同时挂载桌面侧栏和窄屏导航，由站点 CSS 决定显示哪一个。
+  const SIDEBAR_ROOT = '.side-bar, .sidebar, #sidebar, #side-bar, .bottom-menu, .channel-list-content';
+  const NAV_LANDMARK = 'aside, nav, [role="navigation"]';
+  const LEGACY_LABEL = 'li > a.link-wrapper > .channel';
+  const NAV_ITEM = 'li, a, button, [role="button"], [role="link"], [role="menuitem"], .link-wrapper, .information-wrapper, .bottom-channel';
+  const SIDEBAR_HIDDEN = 'data-xhs-enh-sidebar-hidden';
+  const CONTENT_AREA = 'main, [role="main"], article, .main-content, .search-layout, .feeds-container, .note-item, .note-detail';
+  let lastSidebarRoots = [];
+  let hiddenSidebarRows = new Set();
+
+  function sidebarLabel(row) {
+    const label = row.querySelector('.channel, .text');
+    const control = row.matches('a, button, [aria-label], [title]') ? row : row.querySelector('a, button, [aria-label], [title]');
+    return (label?.textContent?.trim() || control?.getAttribute('aria-label') || control?.title || row.textContent || '').replace(/\s+/g, ' ').trim();
+  }
+
+  function findSidebarRoots() {
+    const roots = [...document.querySelectorAll(SIDEBAR_ROOT)].filter(el => !el.parentElement?.closest(SIDEBAR_ROOT));
+    for (const nav of document.querySelectorAll(NAV_LANDMARK)) {
+      if (roots.some(root => root.contains(nav) || nav.contains(root))) continue;
+      // 语义导航使用按钮或普通链接；搜索结果的正文和筛选标签不作为导航项。
+      const primary = /侧边栏|主导航|sidebar|primary navigation/i.test(nav.getAttribute('aria-label') || '');
+      if (!primary && nav.closest(CONTENT_AREA)) continue;
+      if (primary || nav.querySelector('.link-wrapper .channel, a[href="/explore"], a[href^="/explore?"], a[href^="/notification"]') ||
+          [...nav.querySelectorAll('a, button, [role="link"], [role="button"]')].some(el => /^(发现|首页|发布|通知|消息)$/.test(sidebarLabel(el)))) {
+        roots.push(nav);
+      }
     }
-    return best;
+    // 旧布局只有多行 li > a.link-wrapper > .channel，没有导航容器类名。
+    const legacyLists = new Map();
+    for (const label of document.querySelectorAll(LEGACY_LABEL)) {
+      if (roots.some(root => root.contains(label)) || label.closest(CONTENT_AREA)) continue;
+      const row = label.closest('li');
+      const list = row.parentElement;
+      if (!list || list === document.body || list === document.documentElement) continue;
+      if (!legacyLists.has(list)) legacyLists.set(list, new Set());
+      legacyLists.get(list).add(row);
+    }
+    for (const [list, rows] of legacyLists) {
+      if (rows.size >= 2 || lastSidebarRoots.includes(list)) roots.push(list);
+    }
+    return roots;
   }
 
-  // 侧边栏里的 .channel 标签（推荐标签行也使用 .channel，必须用 a.link-wrapper 区分）
-  function channelItems() {
-    const list = [];
-    document.querySelectorAll('.channel').forEach((ch) => {
-      if (ch.classList.contains(CUSTOM_CLS)) return;
-      if (!ch.closest('a.link-wrapper')) return;
-      list.push(ch);
-    });
-    return list;
-  }
-
-  function channelLabel(ch) {
-    const t = ch.textContent || '';
-    return t.replace(/\s+/g, ' ').trim();
+  function sidebarRows(roots) {
+    const rows = new Map();
+    for (const root of roots) {
+      for (const item of root.querySelectorAll(NAV_ITEM)) {
+        if (item.closest('.' + CUSTOM_CONTAINER_CLS + ', .app-info, .corp-info, .icp-info')) continue;
+        const row = item.closest('.channel-list-content > .popover-container, .bottom-menu .channel-list > .bottom-channel') ||
+          item.closest('li, [role="listitem"]') || item.closest('.information-wrapper, .link-wrapper') || item;
+        if (root.contains(row) && !rows.has(row)) rows.set(row, sidebarLabel(row));
+      }
+    }
+    return rows;
   }
 
   function scanLabels() {
-    const seen = [];
-    channelItems().forEach((ch) => {
-      const label = channelLabel(ch);
-      if (label && !seen.includes(label)) seen.push(label);
-    });
-    return seen;
+    return [...new Set(sidebarRows(findSidebarRoots()).values())].filter(Boolean);
   }
-
-  // 从文字标签向上回溯，返回“父级里出现第 2 个 .channel 标签”之前的那一层（整行）
-  function itemRootOf(el) {
-    const left = findSidebarRoot();
-    let cur = el;
-    while (cur && cur.parentElement) {
-      const parent = cur.parentElement;
-      if (parent === document.body || parent === document.documentElement || parent === left) return cur;
-      if (parent.querySelectorAll('.channel').length > 1) return cur;
-      cur = parent;
-    }
-    return cur;
-  }
-
-  const hiddenByUs = new WeakSet();
 
   function applySidebar() {
-    const keywords = settings.sidebar.hidden.map((k) => String(k).trim()).filter(Boolean);
-    const rootLabels = new Map();
-    channelItems().forEach((ch) => {
-      const root = itemRootOf(ch);
-      if (!rootLabels.has(root)) rootLabels.set(root, []);
-      rootLabels.get(root).push(channelLabel(ch));
+    const roots = findSidebarRoots();
+    const keywords = settings.sidebar.hidden.map(k => String(k).trim()).filter(Boolean);
+    const hidden = new Set();
+    for (const [row, label] of sidebarRows(roots)) {
+      const hide = keywords.some(k => label.includes(k));
+      if (hide) hidden.add(row);
+      if (row.hasAttribute(SIDEBAR_HIDDEN) !== hide) row.toggleAttribute(SIDEBAR_HIDDEN, hide);
+    }
+    // Vue 可能把已隐藏的节点复用为其他入口。
+    for (const row of hiddenSidebarRows) {
+      if (!hidden.has(row)) row.removeAttribute(SIDEBAR_HIDDEN);
+    }
+    hiddenSidebarRows = hidden;
+    lastSidebarRoots = roots;
+    renderCustomLinks(roots);
+  }
+
+  function sidebarMutated(records) {
+    if (lastSidebarRoots.some(root => !root.isConnected)) return true;
+    const candidates = SIDEBAR_ROOT + ', ' + NAV_LANDMARK + ', ' + LEGACY_LABEL;
+    return records.some(record => {
+      const el = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+      if (lastSidebarRoots.some(root => root.contains(el)) || el?.closest(candidates)) return true;
+      if (record.type === 'attributes' && el.matches('a.link-wrapper') && el.querySelector(LEGACY_LABEL)) return true;
+      return [...record.addedNodes].some(node => node.nodeType === 1 && (node.matches(candidates) || node.querySelector(candidates)));
     });
-    rootLabels.forEach((labels, root) => {
-      const hide = labels.some((label) => keywords.some((k) => label.includes(k)));
-      if (hide) {
-        root.style.setProperty('display', 'none', 'important');
-        hiddenByUs.add(root);
-      } else if (hiddenByUs.has(root)) {
-        root.style.removeProperty('display');
-        hiddenByUs.delete(root);
-      }
-    });
-    renderCustomLinks();
   }
 
   function buildCustomItem(link) {
@@ -203,39 +215,27 @@
     return ch;
   }
 
-  function renderCustomLinks() {
-    const left = findSidebarRoot();
-    if (!left) return;
-    const sig = JSON.stringify(settings.sidebar.customLinks) + '|' + settings.sidebar.openInNewTab;
-    let cont = left.querySelector('.' + CUSTOM_CONTAINER_CLS);
-    if (!cont) {
-      cont = document.createElement('div');
-      cont.className = 'channel-container ' + CUSTOM_CONTAINER_CLS;
-      const ccs = left.querySelectorAll('.channel-container');
-      const last = ccs[ccs.length - 1];
-      if (last && last.nextSibling) {
-        left.insertBefore(cont, last.nextSibling);
-      } else if (left.lastElementChild) {
-        left.insertBefore(cont, left.lastElementChild);
-      } else {
-        left.appendChild(cont);
+  function renderCustomLinks(roots = findSidebarRoots()) {
+    const links = settings.sidebar.customLinks.filter(link => link && (link.title || link.url));
+    const sig = JSON.stringify([links, settings.sidebar.openInNewTab]);
+    for (const root of roots) {
+      if (root.matches('.bottom-menu')) continue;
+      let cont = root.querySelector('.' + CUSTOM_CONTAINER_CLS);
+      if (!links.length) {
+        cont?.remove();
+        continue;
       }
-    }
-    if (cont.dataset.sig !== sig) {
+      if (!cont) {
+        cont = document.createElement('div');
+        cont.className = 'channel-container ' + CUSTOM_CONTAINER_CLS;
+        const group = root.querySelector('.channel-list-content, .channel-container');
+        if (group) group.after(cont);
+        else root.appendChild(cont);
+      }
+      if (cont.dataset.sig === sig && cont.childElementCount === links.length) continue;
+      cont.replaceChildren(...links.map(buildCustomItem));
       cont.dataset.sig = sig;
-      cont.replaceChildren();
-      settings.sidebar.customLinks.forEach((link) => {
-        if (!link || (!link.title && !link.url)) return;
-        cont.appendChild(buildCustomItem(link));
-      });
     }
-  }
-
-  function invalidateCustomLinks() {
-    const left = findSidebarRoot();
-    const cont = left && left.querySelector('.' + CUSTOM_CONTAINER_CLS);
-    if (cont) cont.dataset.sig = '';
-    renderCustomLinks();
   }
 
   /* ============================================================
@@ -271,11 +271,13 @@
   }
 
   function findTabItems() {
-    const left = findSidebarRoot();
+    // 搜索结果的“全部 / 图文 / 视频 / 用户”不是首页推荐标签。
+    if (location.pathname !== '/' && !/^\/explore\/?$/.test(location.pathname)) return [];
+    const sidebars = findSidebarRoots();
     const cands = [];
     document.querySelectorAll('a, button, li, span, [role="tab"], [class*="channel"], [class*="category"], [class*="tab"]')
       .forEach((el) => {
-        if (left && left.contains(el)) return;   // 排除侧边栏
+        if (sidebars.some((root) => root.contains(el))) return;
         if (el.closest('a.link-wrapper')) return; // 排除侧边栏行
         const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
         if (!t) return;
@@ -320,9 +322,12 @@
     if (!best || best.length < 3) return [];
 
     // 校验：标签行必须横向排列（同一水平线）
-    const r1 = best[0].row.getBoundingClientRect();
-    const r2 = best[1].row.getBoundingClientRect();
-    if (Math.abs(r1.top - r2.top) >= 10) return [];
+    const visible = best.filter(({ row }) => row.getClientRects().length);
+    if (visible.length >= 2) {
+      const first = visible[0].row.getBoundingClientRect();
+      const second = visible[1].row.getBoundingClientRect();
+      if (Math.abs(first.top - second.top) >= 10) return [];
+    }
     return best;
   }
 
@@ -334,37 +339,22 @@
     return seen;
   }
 
-  const tabHiddenByUs = new WeakSet();
-  let hiddenTabContainer = null;
-
   function applyTabs() {
-    const items = findTabItems();
-
-    // 整行隐藏（整个标签栏）
-    const cont = items.length ? items[0].row.parentElement : null;
-    if (settings.tabs.hideAll) {
-      if (cont && cont !== hiddenTabContainer) {
-        if (hiddenTabContainer) hiddenTabContainer.style.removeProperty('display');
-        cont.style.setProperty('display', 'none', 'important');
-        hiddenTabContainer = cont;
-      }
-    } else if (hiddenTabContainer) {
-      hiddenTabContainer.style.removeProperty('display');
-      hiddenTabContainer = null;
-    }
-
-    // 单个标签隐藏
     const keywords = settings.tabs.hidden.map((k) => String(k).trim()).filter(Boolean);
-    items.forEach((p) => {
-      const hide = keywords.some((k) => p.label.includes(k));
-      if (hide) {
-        p.row.style.setProperty('display', 'none', 'important');
-        tabHiddenByUs.add(p.row);
-      } else if (tabHiddenByUs.has(p.row)) {
-        p.row.style.removeProperty('display');
-        tabHiddenByUs.delete(p.row);
+    const hidden = new Set();
+    if (settings.tabs.hideAll || keywords.length) {
+      const items = findTabItems();
+      if (settings.tabs.hideAll && items.length) hidden.add(items[0].row.parentElement);
+      for (const { row, label } of items) {
+        if (keywords.some(k => label.includes(k))) hidden.add(row);
       }
-    });
+    }
+    for (const node of hidden) {
+      if (!node.hasAttribute('data-xhs-enh-tab-hidden')) node.setAttribute('data-xhs-enh-tab-hidden', '');
+    }
+    for (const node of document.querySelectorAll('[data-xhs-enh-tab-hidden]')) {
+      if (!hidden.has(node)) node.removeAttribute('data-xhs-enh-tab-hidden');
+    }
   }
 
   /* ============================================================
@@ -373,6 +363,7 @@
   function injectPageCss() {
     const st = document.createElement('style');
     st.textContent = [
+      '[data-xhs-enh-sidebar-hidden], [data-xhs-enh-tab-hidden] { display: none !important; }',
       '.' + CUSTOM_CONTAINER_CLS + ' { margin-top: 6px; }',
       '.xhs-enh-custom-link { display: flex; align-items: center; }',
       '.xhs-enh-custom-emoji { margin-right: 6px; font-size: 14px; line-height: 1; }'
@@ -384,97 +375,158 @@
    * 6. 视频自动倍速 / 自动开启声音
    * ============================================================ */
 
-  function isMainPlayer(v) {
-    const inNoteItem = !!v.closest('.note-item');
-    const inDetail = !!v.closest('.note-detail');
-    if (inNoteItem && !inDetail) return false; // 信息流悬停预览
-    if (v.closest('.xgplayer, .note-detail, .video-container, [class*="player"]')) return true;
-    const r = v.getBoundingClientRect();
-    return r.width >= 360 || r.height >= 300;
+  const speedOverrides = new WeakMap();
+  const soundStarts = new WeakMap();
+  let soundNeedsGesture = false;
+
+  function isMainPlayer(video) {
+    // 信息流卡片会播放静音预览。详情播放器挂载时尺寸可能仍为零。
+    return !video.closest('.note-item, .note-card, .feed-card') ||
+      !!video.closest('#noteContainer, .note-detail, .note-detail-mask, [role="dialog"]');
   }
 
-  function videoDuration(v) {
-    const d = parseFloat(v.dataset.xhsEnhDur);
-    if (isFinite(d)) return d;
-    if (isFinite(v.duration) && v.duration > 0) return v.duration;
-    return NaN;
+  function releaseSpeed(video) {
+    const previous = speedOverrides.get(video);
+    if (previous && video.playbackRate === previous.rate) video.playbackRate = previous.original;
+    speedOverrides.delete(video);
   }
 
-  function shouldSpeed(v) {
-    if (!settings.video.speedEnabled) return false;
-    if (!settings.video.longOnly) return true;
-    const d = videoDuration(v);
-    if (!isFinite(d)) return false;
-    return d >= settings.video.longMinSec;
+  function syncSpeed(video) {
+    const config = settings.video;
+    const eligible = !config.longOnly ||
+      (Number.isFinite(video.duration) && video.duration >= config.longMinSec);
+    if (!config.speedEnabled || !eligible) {
+      releaseSpeed(video);
+      return;
+    }
+    const rate = clamp(Number(config.rate) || 1, 0.5, 4);
+    if (video.playbackRate === rate) return;
+    const previous = speedOverrides.get(video);
+    speedOverrides.set(video, { original: previous ? previous.original : video.playbackRate, rate });
+    // defaultPlaybackRate 随节点复用，会把长视频的倍速带给下一条短视频。
+    video.playbackRate = rate;
   }
 
-  function applyRate(v) {
-    const r = clamp(settings.video.rate, 0.25, 16);
-    try { if (v.playbackRate !== r) v.playbackRate = r; } catch (e) { /* ignore */ }
-    try { if (v.defaultPlaybackRate !== r) v.defaultPlaybackRate = r; } catch (e) { /* ignore */ }
+  function syncSound(video, eventType) {
+    let start = soundStarts.get(video);
+    if (!start || eventType === 'play' || eventType === 'settings') {
+      start = { manual: false, controlUntil: -1, waiting: false };
+      soundStarts.set(video, start);
+    }
+    if (!settings.video.unmuteEnabled || start.manual) return;
+    const volume = clamp(Number(settings.video.volume), 0, 1);
+    if (!Number.isFinite(volume) || (!video.muted && video.volume === volume)) return;
+    if (eventType === 'volumechange' && performance.now() <= start.controlUntil) {
+      start.manual = true;
+      start.waiting = false;
+      return;
+    }
+    const wasMuted = video.muted;
+    const oldVolume = video.volume;
+    const becomingAudible = volume > 0 && (wasMuted || oldVolume === 0);
+    if (becomingAudible && eventType !== 'gesture' && (soundNeedsGesture ||
+      (typeof navigator.getAutoplayPolicy === 'function' && navigator.getAutoplayPolicy(video) !== 'allowed'))) {
+      start.waiting = true;
+      soundNeedsGesture = true;
+      return;
+    }
+    if (becomingAudible && !navigator.userActivation?.hasBeenActive &&
+      typeof navigator.getAutoplayPolicy !== 'function' && !start.confirmedPlaying && eventType !== 'gesture') {
+      // 等正在播放的元素确认开始后再尝试有声播放；避免策略暂停使站点原来的 play() Promise 被拒绝。
+      if (!start.checkingPlay) {
+        start.checkingPlay = true;
+        video.play().then(() => {
+          if (soundStarts.get(video) !== start || video.paused || !video.isConnected || !isMainPlayer(video)) return;
+          start.confirmedPlaying = true;
+          syncSound(video, 'ready');
+        }, () => { start.checkingPlay = false; });
+      }
+      return;
+    }
+    start.waiting = false;
+    if (oldVolume !== volume) video.volume = volume;
+    if (wasMuted) video.muted = false;
+    // Chromium 没有策略查询 API。若刚才的取消静音触发了浏览器同步暂停，
+    // 立即恢复之前的静音播放，仅在下次真实交互时重试；允许有声播放时无需点击。
+    if (becomingAudible && video.paused) {
+      soundNeedsGesture = true;
+      start.waiting = true;
+      video.muted = wasMuted;
+      video.volume = oldVolume;
+      video.play().catch(() => {});
+    }
   }
 
-  function forceUnmute(v) {
-    try {
-      v.muted = false;
-      const vol = clamp(settings.video.volume, 0, 1);
-      if (vol > 0) v.volume = vol;
-    } catch (e) { /* ignore */ }
+  function handleMediaEvent(event) {
+    const video = event.target;
+    if (video.localName !== 'video') return;
+    if (event.type === 'emptied' || event.type === 'loadstart') {
+      soundStarts.delete(video);
+      releaseSpeed(video);
+      return;
+    }
+    if (video.paused || video.ended) return;
+    // 已在文档外开始播放的节点，挂载后可从第一帧补上设置。
+    if (event.type === 'timeupdate' && soundStarts.has(video)) return;
+    if (!isMainPlayer(video)) return;
+    if (event.type !== 'volumechange') syncSpeed(video);
+    if (event.type !== 'ratechange') syncSound(video, event.type);
   }
 
-  function unmuteWithRetry(v) {
-    forceUnmute(v);
-    [400, 1200].forEach((ms) => {
-      setTimeout(() => {
-        if (!settings.video.unmuteEnabled) return;
-        if (!v.isConnected || v.paused) return;
-        forceUnmute(v);
-      }, ms);
+  function handleVideoGesture(event) {
+    if (!event.isTrusted) return;
+    const target = event.target;
+    const volumeKey = event.type === 'keydown' && /^(m|ArrowUp|ArrowDown|AudioVolume.*)$/i.test(event.key) &&
+      !target.closest?.('input, textarea, [contenteditable="true"]');
+    const controlInput = event.type !== 'keydown' || /^( |Enter|Arrow\w+|Home|End)$/.test(event.key);
+    const volumeControl = controlInput &&
+      target.closest?.('xg-volume, [class*="volume" i], [class*="mute" i], [aria-label*="静音"], [aria-label*="音量"]');
+    const nativeControl = event.type !== 'keydown' && target.localName === 'video' && target.controls;
+    // 原生控件会把事件的 target 显示为 video。只在真实操作紧接着修改了音量时让出控制。
+    if (nativeControl || volumeControl || volumeKey) {
+      const player = target.closest?.('video, .xgplayer, .player-container, .video-container');
+      const videos = player ? [player.localName === 'video' ? player : player.querySelector('video')] :
+        document.querySelectorAll('video');
+      for (const video of videos) {
+        if (!video || video.paused || video.ended || !isMainPlayer(video)) continue;
+        const start = soundStarts.get(video);
+        if (start) start.controlUntil = performance.now() + 800;
+      }
+    }
+    if (!soundNeedsGesture || event.type === 'pointerdown' || navigator.userActivation?.hasBeenActive === false) return;
+    soundNeedsGesture = false;
+    document.querySelectorAll('video').forEach((video) => {
+      if (soundStarts.get(video)?.waiting && !video.paused && !video.ended && isMainPlayer(video)) {
+        syncSound(video, 'gesture');
+      }
     });
   }
 
-  function onVideoPlay(v) {
-    if (!isMainPlayer(v)) return;
-    if (shouldSpeed(v)) applyRate(v);
-    if (settings.video.unmuteEnabled) unmuteWithRetry(v);
-  }
-
-  function setupVideo(v) {
-    if (v.dataset.xhsEnh) return;
-    v.dataset.xhsEnh = '1';
-    if (isFinite(v.duration) && v.duration > 0) v.dataset.xhsEnhDur = String(v.duration);
-    v.addEventListener('loadedmetadata', () => {
-      if (isFinite(v.duration)) v.dataset.xhsEnhDur = String(v.duration);
-    });
-    v.addEventListener('durationchange', () => {
-      if (isFinite(v.duration)) v.dataset.xhsEnhDur = String(v.duration);
-    });
-    v.addEventListener('play', () => onVideoPlay(v));
-    v.addEventListener('ratechange', () => {
-      if (shouldSpeed(v) && v.playbackRate !== settings.video.rate) applyRate(v);
+  function applyVideoSettings(group) {
+    document.querySelectorAll('video').forEach((video) => {
+      if (video.paused || video.ended || !isMainPlayer(video)) return;
+      if (group !== 'sound') syncSpeed(video);
+      if (group !== 'speed') syncSound(video, 'settings');
     });
   }
 
-  function scanVideos() {
-    document.querySelectorAll('video:not([data-xhs-enh])').forEach(setupVideo);
-  }
-
-  function enforceVideoLoop() {
-    document.querySelectorAll('video[data-xhs-enh]').forEach((v) => {
-      if (v.paused) return;
-      if (!isMainPlayer(v)) return;
-      if (shouldSpeed(v)) applyRate(v);
-    });
+  function initVideo() {
+    // 媒体事件不冒泡。捕获阶段能在 SPA 插入或复用播放器的当次播放就生效。
+    for (const type of ['play', 'playing', 'loadedmetadata', 'durationchange', 'ratechange',
+      'volumechange', 'loadstart', 'emptied', 'timeupdate']) {
+      document.addEventListener(type, handleMediaEvent, true);
+    }
+    for (const type of ['pointerdown', 'click', 'keydown']) {
+      document.addEventListener(type, handleVideoGesture, true);
+    }
+    applyVideoSettings();
   }
 
   /* ============================================================
    * 7. 可视化设置面板（Shadow DOM，右上角，折叠分组）
    * ============================================================ */
 
-  const host = document.createElement('div');
-  host.id = 'xhs-enh-host';
-  const shadow = host.attachShadow({ mode: 'open' });
-  document.documentElement.appendChild(host);
+  let shadow;
 
   const PANEL_CSS = `
     :host { all: initial; }
@@ -576,6 +628,10 @@
   }
 
   function buildPanel() {
+    const host = document.createElement('div');
+    host.id = 'xhs-enh-host';
+    shadow = host.attachShadow({ mode: 'open' });
+    document.documentElement.appendChild(host);
     const btnToggle = h('button', { class: 'btn-toggle', title: '小红书体验增强', text: '⚙' });
     Object.assign(btnToggle.style, {
       position: 'fixed', top: '32px', right: '14px', width: '40px', height: '40px',
@@ -769,6 +825,7 @@
       ui.rateRange.value = settings.video.rate;
       ui.rateVal.textContent = formatRate(settings.video.rate);
     }
+    applyVideoSettings('speed');
     scheduleSave();
   }
 
@@ -812,7 +869,9 @@
     if (!confirm('确定要恢复默认设置吗？')) return;
     settings = JSON.parse(JSON.stringify(DEFAULTS));
     saveSettings();
-    refreshPage();
+    applySidebar();
+    applyTabs();
+    applyVideoSettings();
     syncPanel();
     flash('已恢复默认设置');
   }
@@ -880,15 +939,15 @@
       const em = h('input', { type: 'text', class: 'inp-emoji', value: link.emoji || '', placeholder: '🔗' });
       const ti = h('input', { type: 'text', class: 'inp-title', value: link.title || '', placeholder: '标题' });
       const ur = h('input', { type: 'text', class: 'inp-url', value: link.url || '', placeholder: 'https://...' });
-      em.addEventListener('input', () => { link.emoji = em.value.trim(); scheduleSave(); invalidateCustomLinks(); });
-      ti.addEventListener('input', () => { link.title = ti.value; scheduleSave(); invalidateCustomLinks(); });
-      ur.addEventListener('input', () => { link.url = ur.value.trim(); scheduleSave(); invalidateCustomLinks(); });
+      em.addEventListener('input', () => { link.emoji = em.value.trim(); scheduleSave(); renderCustomLinks(); });
+      ti.addEventListener('input', () => { link.title = ti.value; scheduleSave(); renderCustomLinks(); });
+      ur.addEventListener('input', () => { link.url = ur.value.trim(); scheduleSave(); renderCustomLinks(); });
       const del = h('button', { class: 'mini danger', text: '✕', title: '删除' });
       del.addEventListener('click', () => {
         settings.sidebar.customLinks.splice(idx, 1);
         scheduleSave();
         renderLinkList();
-        invalidateCustomLinks();
+        renderCustomLinks();
       });
       const row = h('div', { class: 'link-row' }, em, ti, ur, del);
       ui.linkList.appendChild(row);
@@ -897,28 +956,39 @@
   }
 
   function bindEvents(u) {
-    u.speedEnabled.addEventListener('change', () => { settings.video.speedEnabled = u.speedEnabled.checked; scheduleSave(); });
+    u.speedEnabled.addEventListener('change', () => {
+      settings.video.speedEnabled = u.speedEnabled.checked;
+      applyVideoSettings('speed');
+      scheduleSave();
+    });
     u.rateRange.addEventListener('input', () => setRate(u.rateRange.value));
     u.longOnly.addEventListener('change', () => {
       settings.video.longOnly = u.longOnly.checked;
       u.longMin.disabled = !u.longOnly.checked;
+      applyVideoSettings('speed');
       scheduleSave();
     });
     u.longMin.addEventListener('input', () => {
       const n = parseInt(u.longMin.value, 10);
       settings.video.longMinSec = isFinite(n) ? clamp(n, 1, 86400) : 60;
+      applyVideoSettings('speed');
       scheduleSave();
     });
-    u.unmute.addEventListener('change', () => { settings.video.unmuteEnabled = u.unmute.checked; scheduleSave(); });
+    u.unmute.addEventListener('change', () => {
+      settings.video.unmuteEnabled = u.unmute.checked;
+      applyVideoSettings('sound');
+      scheduleSave();
+    });
     u.volRange.addEventListener('input', () => {
       settings.video.volume = parseFloat(u.volRange.value);
       u.volVal.textContent = Math.round(settings.video.volume * 100) + '%';
+      applyVideoSettings('sound');
       scheduleSave();
     });
     u.newTab.addEventListener('change', () => {
       settings.sidebar.openInNewTab = u.newTab.checked;
       scheduleSave();
-      invalidateCustomLinks();
+      renderCustomLinks();
     });
     u.hideAllTabs.addEventListener('change', () => {
       settings.tabs.hideAll = u.hideAllTabs.checked;
@@ -934,28 +1004,7 @@
    * 8. 全局监控与初始化
    * ============================================================ */
 
-  // 页面功能统一刷新（侧边栏隐藏/自定义链接/推荐标签）
-  function refreshPage() {
-    try { applySidebar(); } catch (e) { console.error('[XHS-Enh] 应用侧边栏设置失败', e); }
-    try { applyTabs(); } catch (e) { console.error('[XHS-Enh] 应用推荐标签设置失败', e); }
-  }
-
-  let sidebarTimer = null;
-  function scheduleSidebar() {
-    if (sidebarTimer) return;
-    sidebarTimer = setTimeout(() => {
-      sidebarTimer = null;
-      refreshPage();
-    }, 250);
-  }
-
-  function init() {
-    try {
-      injectPageCss();
-    } catch (e) {
-      console.error('[XHS-Enh] 注入页面样式失败', e);
-    }
-
+  function initPanel() {
     try {
       ui = buildPanel();
       console.log('[XHS-Enh] 面板构建完成，点击右上角 ⚙ 按钮即可展开');
@@ -965,32 +1014,6 @@
     }
 
     try { bindEvents(ui); } catch (e) { console.error('[XHS-Enh] 绑定面板事件失败', e); }
-    try { syncPanel(); } catch (e) { console.error('[XHS-Enh] 首次同步面板失败', e); }
-
-    // 初始扫描 + 兜底轮询
-    try { scanVideos(); } catch (e) { console.error('[XHS-Enh] 扫描视频失败', e); }
-    try {
-      setInterval(scanVideos, 2000);
-      setInterval(enforceVideoLoop, 1200);
-      setInterval(refreshPage, 2000);
-    } catch (e) { console.error('[XHS-Enh] 启动轮询失败', e); }
-
-    // SPA 页面动态变化监控
-    try {
-      const mo = new MutationObserver((muts) => {
-        for (const m of muts) {
-          for (const n of m.addedNodes) {
-            if (!n || n.nodeType !== 1) continue;
-            if (n.matches && n.matches('video')) setupVideo(n);
-            if (n.querySelectorAll) n.querySelectorAll('video').forEach(setupVideo);
-          }
-        }
-        scheduleSidebar();
-      });
-      mo.observe(document.documentElement, { childList: true, subtree: true });
-    } catch (e) { console.error('[XHS-Enh] 启动 DOM 监控失败', e); }
-
-    refreshPage();
 
     // 油猴菜单命令
     try {
@@ -1003,9 +1026,45 @@
     console.log('[XHS-Enh] 初始化完成');
   }
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', init, { once: true });
+  function observeNavigation() {
+    injectPageCss();
+    let tabsFrame = 0;
+    function scheduleTabs() {
+      if (tabsFrame || !(settings.tabs.hideAll || settings.tabs.hidden.length)) return;
+      tabsFrame = requestAnimationFrame(() => {
+        tabsFrame = 0;
+        applyTabs();
+      });
+    }
+    const observer = new MutationObserver(records => {
+      // 在浏览器绘制之前处理 Vue 新建或复用的导航行。
+      if ((settings.sidebar.hidden.length || settings.sidebar.customLinks.length) && sidebarMutated(records)) {
+        applySidebar();
+      }
+      if (records.some(record => record.type !== 'attributes')) scheduleTabs();
+    });
+    observer.observe(document.documentElement, {
+      subtree: true, childList: true, characterData: true, attributes: true,
+      attributeFilter: ['class', 'id', 'href', 'title', 'aria-label', 'role']
+    });
+    applySidebar();
+    scheduleTabs();
+  }
+
+  initVideo();
+  if (document.documentElement) {
+    observeNavigation();
   } else {
-    init();
+    const documentObserver = new MutationObserver(() => {
+      if (!document.documentElement) return;
+      documentObserver.disconnect();
+      observeNavigation();
+    });
+    documentObserver.observe(document, { childList: true });
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initPanel, { once: true });
+  } else {
+    initPanel();
   }
 })();
