@@ -2,7 +2,7 @@
 // @name         小红书网页版体验增强
 // @name:en      Xiaohongshu Web Enhancer
 // @namespace    https://github.com/waynegeng/xiaohongshu-web-enhancer
-// @version      1.8.1
+// @version      1.8.2
 // @description  自定义侧边栏、隐藏推荐标签、视频自动倍速、自动开启声音，右上角折叠式设置面板
 // @description:en  Custom sidebar & recommendation tabs, auto video speed, auto unmute, collapsible settings panel
 // @author       waynegeng
@@ -25,7 +25,7 @@
 (function () {
   'use strict';
 
-  console.log('[XHS-Enh] 脚本已加载 (v1.8.1)');
+  console.log('[XHS-Enh] 脚本已加载 (v1.8.2)');
 
   /* ============================================================
    * 1. 常量与默认设置
@@ -106,16 +106,57 @@
   const SIDEBAR_ROOT = '.side-bar, .sidebar, #sidebar, #side-bar, .bottom-menu, .channel-list-content';
   const NAV_LANDMARK = 'aside, nav, [role="navigation"]';
   const LEGACY_LABEL = 'li > a.link-wrapper > .channel';
-  const NAV_ITEM = 'li, a, button, [role="button"], [role="link"], [role="menuitem"], .link-wrapper, .information-wrapper, .bottom-channel';
+  const FOOTER_ITEM = '.information-wrapper, .information-wrapper-ai';
+  const NAV_ITEM = 'li, a, button, [role="button"], [role="link"], [role="menuitem"], .link-wrapper, .bottom-channel, ' + FOOTER_ITEM;
   const SIDEBAR_HIDDEN = 'data-xhs-enh-sidebar-hidden';
   const CONTENT_AREA = 'main, [role="main"], article, .main-content, .search-layout, .feeds-container, .note-item, .note-detail';
+  // 折叠的 AI 搜索侧栏不渲染文字，悬浮提示也挂载在侧栏以外。
+  const CHANNEL_LABELS = new Map([
+    ['home', '发现'], ['/explore', '发现'], ['aiChatNormal', '点点'], ['/ai_chat', '点点'], ['/ai_chat_tab', '点点'],
+    ['red', 'RED'], ['/red_video', 'RED'], ['live', '直播'], ['/livelist', '直播'], ['creator', '发布'],
+    ['notification', '通知'], ['/notification', '通知'], ['im_chat_tab', '消息'], ['/chat', '消息'],
+    ['me', '我'], ['football', '世界杯'], ['/worldcup26', '世界杯']
+  ]);
   let lastSidebarRoots = [];
   let hiddenSidebarRows = new Set();
+
+  function iconOnlyLabel(row) {
+    // 只还原频道行，顶部的小红书标志同样链接到 /explore。
+    if (!row.closest('.channel-list, .channel-list-content, .bottom-menu') && !row.matches('li')) return '';
+    let name;
+    for (const use of row.querySelectorAll('svg use')) {
+      const ref = use.getAttribute('href') || use.getAttribute('xlink:href') || '';
+      name = CHANNEL_LABELS.get(ref.split('#').pop());
+      if (name) break;
+    }
+    if (!name) {
+      const a = row.matches('a[href]') ? row : row.querySelector('a[href]');
+      const href = a?.getAttribute('href')?.trim();
+      if (href && !href.startsWith('#')) {
+        if (a.hostname === 'creator.xiaohongshu.com') name = '发布';
+        else if (a.origin === location.origin) {
+          const path = a.pathname.replace(/\/$/, '');
+          name = path.startsWith('/user/profile/') ? '我' : CHANNEL_LABELS.get(path);
+        }
+      }
+    }
+    return name === '发现' && row.closest('.side-bar-ai') ? '首页' : (name || '');
+  }
 
   function sidebarLabel(row) {
     const label = row.querySelector('.channel, .text');
     const control = row.matches('a, button, [aria-label], [title]') ? row : row.querySelector('a, button, [aria-label], [title]');
-    return (label?.textContent?.trim() || control?.getAttribute('aria-label') || control?.title || row.textContent || '').replace(/\s+/g, ' ').trim();
+    const caption = label?.textContent?.trim() || control?.getAttribute('aria-label') || control?.title;
+    const text = (row.textContent || '').replace(/\s+/g, ' ').trim();
+    if (caption) return caption.replace(/\s+/g, ' ').trim();
+    // 消息角标可能是行内唯一的文字，因此先尝试图标和链接。
+    if (text && !row.closest('.side-bar-collapse, .channel-list-sideCollapse') && /[^0-9+＋\s]/.test(text)) return text;
+    return iconOnlyLabel(row) || text;
+  }
+
+  function alternateHomeLabel(label) {
+    if (label === '首页') return '发现';
+    return label === '发现' ? '首页' : '';
   }
 
   function findSidebarRoots() {
@@ -150,17 +191,26 @@
     const rows = new Map();
     for (const root of roots) {
       for (const item of root.querySelectorAll(NAV_ITEM)) {
-        if (item.closest('.' + CUSTOM_CONTAINER_CLS + ', .app-info, .corp-info, .icp-info')) continue;
-        const row = item.closest('.channel-list-content > .popover-container, .bottom-menu .channel-list > .bottom-channel') ||
-          item.closest('li, [role="listitem"]') || item.closest('.information-wrapper, .link-wrapper') || item;
-        if (root.contains(row) && !rows.has(row)) rows.set(row, sidebarLabel(row));
+        if (item.closest('.' + CUSTOM_CONTAINER_CLS + ', .app-info, .corp-info, .icp-info, .information-pad, .about-us-pad')) continue;
+        const footer = item.closest(FOOTER_ITEM);
+        const row = footer?.closest('.about-us-block') || footer ||
+          item.closest('.channel-list-content > .popover-container, .bottom-menu .channel-list > .bottom-channel') ||
+          item.closest('li, [role="listitem"]') || item.closest('.link-wrapper') || item;
+        if (root.contains(row) && !rows.has(row)) rows.set(row, sidebarLabel(footer || row));
       }
     }
     return rows;
   }
 
   function scanLabels() {
-    return [...new Set(sidebarRows(findSidebarRoots()).values())].filter(Boolean);
+    const saved = settings.sidebar.hidden;
+    const labels = new Set();
+    for (const label of sidebarRows(findSidebarRoots()).values()) {
+      if (!label) continue;
+      const alias = alternateHomeLabel(label);
+      labels.add(alias && saved.includes(alias) && !saved.includes(label) ? alias : label);
+    }
+    return [...labels];
   }
 
   function applySidebar() {
@@ -168,7 +218,8 @@
     const keywords = settings.sidebar.hidden.map(k => String(k).trim()).filter(Boolean);
     const hidden = new Set();
     for (const [row, label] of sidebarRows(roots)) {
-      const hide = keywords.some(k => label.includes(k));
+      const alias = alternateHomeLabel(label);
+      const hide = keywords.some(k => label.includes(k) || alias.includes(k));
       if (hide) hidden.add(row);
       if (row.hasAttribute(SIDEBAR_HIDDEN) !== hide) row.toggleAttribute(SIDEBAR_HIDDEN, hide);
     }
@@ -377,12 +428,136 @@
 
   const speedOverrides = new WeakMap();
   const soundStarts = new WeakMap();
+  const xhsPlayers = new WeakMap();
   let soundNeedsGesture = false;
 
   function isMainPlayer(video) {
     // 信息流卡片会播放静音预览。详情播放器挂载时尺寸可能仍为零。
     return !video.closest('.note-item, .note-card, .feed-card') ||
       !!video.closest('#noteContainer, .note-detail, .note-detail-mask, [role="dialog"]');
+  }
+
+  function transportOnly(video) {
+    return video.matches('#video-track, [usewcs]') && !!video.closest('.xgplayer');
+  }
+
+  function playerDuration(root, video) {
+    if (video && Number.isFinite(video.duration) && video.duration > 0) return video.duration;
+    const clock = root.querySelector('xg-time .xgplayer-time-current + span');
+    const time = clock?.textContent.trim();
+    return time && /^(?:\d+:)?\d+:[0-5]\d$/.test(time)
+      ? time.split(':').reduce((sum, part) => sum * 60 + Number(part), 0) : NaN;
+  }
+
+  function xhsState(root) {
+    let state = xhsPlayers.get(root);
+    const video = root.querySelector('video');
+    const source = video?.srcObject || video?.currentSrc;
+    if (!state || state.video !== video || state.source !== source) {
+      state = { video, source, nextVolumeAttempt: 0 };
+      xhsPlayers.set(root, state);
+    }
+    return state;
+  }
+
+  function syncPlayerSpeed(root, state) {
+    if (state.manualSpeed) return;
+    const menu = root.querySelector('xg-playbackrate, .xgplayer-playbackrate');
+    if (!menu) return;
+    const config = settings.video;
+    const selected = Number(menu.querySelector('li.selected[cname]')?.getAttribute('cname'));
+    const duration = playerDuration(root, state.video);
+    if (config.longOnly && !Number.isFinite(duration)) return;
+    const enabled = config.speedEnabled && (!config.longOnly || duration >= config.longMinSec);
+    const rate = enabled ? Number(config.rate) : state.originalRate;
+    if (!Number.isFinite(rate) || selected === rate) return;
+    if (!enabled && selected !== state.appliedRate) return;
+    const option = Array.from(menu.querySelectorAll('li[cname]')).find(item => Number(item.getAttribute('cname')) === rate);
+    if (option) {
+      if (state.originalRate == null) state.originalRate = selected || 1;
+      state.appliedRate = enabled ? rate : undefined;
+      option.click();
+    }
+  }
+
+  function syncPlayerSound(root, state) {
+    if (!settings.video.unmuteEnabled || state.manualSound || performance.now() < state.nextVolumeAttempt) return;
+    const muted = root.classList.contains('xgplayer-volume-muted');
+    const audible = root.matches('.xgplayer-volume-large, .xgplayer-volume-small');
+    const volume = clamp(Number(settings.video.volume), 0, 1);
+    const control = root.querySelector('xg-volume, .xgplayer-volume');
+    if (!control || !Number.isFinite(volume) || (!muted && !audible)) return;
+    if ((volume > 0 && muted) || (volume === 0 && audible)) {
+      const icon = control.querySelector('xg-icon, .xgplayer-icon');
+      if (icon) {
+        // SDK 的音量状态类在一次延时回调中更新；等待回写再判断，避免重复切换。
+        state.nextVolumeAttempt = performance.now() + 350;
+        icon.click();
+      }
+      return;
+    }
+    const bar = control.querySelector('.xgplayer-bar');
+    const slider = control.querySelector('.xgplayer-slider');
+    const drag = control.querySelector('.xgplayer-drag');
+    if (!bar || !slider || !drag || !volume) return;
+    const height = drag.style.height;
+    const current = height.endsWith('%') ? parseFloat(height) / 100 :
+      parseFloat(height) / (bar.getBoundingClientRect().height || 76);
+    if (!Number.isFinite(current) || Math.abs(current - volume) < .015) return;
+    // 旧皮肤用滑块坐标设音量。收起的滑块在同一任务里不可见地测量，避免闪烁。
+    const css = slider.style.cssText;
+    try {
+      slider.style.setProperty('visibility', 'hidden', 'important');
+      slider.style.setProperty('display', 'block', 'important');
+      const rect = bar.getBoundingClientRect();
+      if (!rect.height) return;
+      const pos = { bubbles: true, cancelable: true, clientX: rect.left, clientY: rect.bottom - volume * rect.height };
+      state.nextVolumeAttempt = performance.now() + 350;
+      bar.dispatchEvent(new MouseEvent('mousedown', pos));
+      window.dispatchEvent(new MouseEvent('mouseup', pos));
+    } finally {
+      slider.style.cssText = css;
+    }
+  }
+
+  function syncXhsPlayer(root, group) {
+    if (!root.isConnected || !isMainPlayer(root)) return;
+    const state = xhsState(root);
+    const playing = root.classList.contains('xgplayer-playing') ||
+      (!root.matches('.xgplayer-pause, .xgplayer-nostart') && state.video && !state.video.paused && !state.video.ended);
+    if (!playing) return;
+    if (group !== 'sound') syncPlayerSpeed(root, state);
+    if (group !== 'speed') syncPlayerSound(root, state);
+  }
+
+  function watchXhsPlayers() {
+    const pending = new Set();
+    let frame = 0;
+    function flush() {
+      frame = 0;
+      for (const root of pending) syncXhsPlayer(root);
+      pending.clear();
+    }
+    function queue(root) {
+      pending.add(root);
+      if (!frame) frame = requestAnimationFrame(flush);
+    }
+    new MutationObserver(records => {
+      for (const record of records) {
+        const target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+        if (!target) continue;
+        const root = target.closest('.xgplayer');
+        if (root) {
+          queue(root);
+        } else if (record.type === 'childList') {
+          for (const node of record.addedNodes) {
+            if (node.nodeType !== 1) continue;
+            if (node.matches('.xgplayer')) queue(node);
+            else node.querySelectorAll('.xgplayer').forEach(queue);
+          }
+        }
+      }
+    }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class'] });
   }
 
   function releaseSpeed(video) {
@@ -460,6 +635,7 @@
   function handleMediaEvent(event) {
     const video = event.target;
     if (video.localName !== 'video') return;
+    if (transportOnly(video)) return;
     if (event.type === 'emptied' || event.type === 'loadstart') {
       soundStarts.delete(video);
       releaseSpeed(video);
@@ -480,7 +656,15 @@
       !target.closest?.('input, textarea, [contenteditable="true"]');
     const controlInput = event.type !== 'keydown' || /^( |Enter|Arrow\w+|Home|End)$/.test(event.key);
     const volumeControl = controlInput &&
-      target.closest?.('xg-volume, [class*="volume" i], [class*="mute" i], [aria-label*="静音"], [aria-label*="音量"]');
+      target.closest?.('xg-volume, .xgplayer-volume, [aria-label*="静音"], [aria-label*="音量"]');
+    const sdkRoot = target.closest?.('.xgplayer');
+    if (sdkRoot) {
+      const state = xhsState(sdkRoot);
+      if (volumeControl || volumeKey) state.manualSound = true;
+      if (target.closest?.('xg-playbackrate li[cname], .xgplayer-playbackrate li[cname]')) state.manualSpeed = true;
+    } else if (volumeKey) {
+      document.querySelectorAll('.xgplayer-playing').forEach(root => { xhsState(root).manualSound = true; });
+    }
     const nativeControl = event.type !== 'keydown' && target.localName === 'video' && target.controls;
     // 原生控件会把事件的 target 显示为 video。只在真实操作紧接着修改了音量时让出控制。
     if (nativeControl || volumeControl || volumeKey) {
@@ -503,14 +687,21 @@
   }
 
   function applyVideoSettings(group) {
+    document.querySelectorAll('.xgplayer').forEach(root => {
+      const state = xhsState(root);
+      if (group !== 'sound') state.manualSpeed = false;
+      if (group !== 'speed') { state.manualSound = false; state.nextVolumeAttempt = 0; }
+      syncXhsPlayer(root, group);
+    });
     document.querySelectorAll('video').forEach((video) => {
-      if (video.paused || video.ended || !isMainPlayer(video)) return;
+      if (video.paused || video.ended || !isMainPlayer(video) || transportOnly(video)) return;
       if (group !== 'sound') syncSpeed(video);
       if (group !== 'speed') syncSound(video, 'settings');
     });
   }
 
   function initVideo() {
+    watchXhsPlayers();
     // 媒体事件不冒泡。捕获阶段能在 SPA 插入或复用播放器的当次播放就生效。
     for (const type of ['play', 'playing', 'loadedmetadata', 'durationchange', 'ratechange',
       'volumechange', 'loadstart', 'emptied', 'timeupdate']) {
@@ -694,6 +885,7 @@
             h('button', { 'data-rate': String(r), text: r + 'x', onclick: () => setRate(r) })
           )
         ),
+        h('div', { class: 'sub', id: 'playerRates' }),
         h('label', { class: 'chk' },
           h('input', { type: 'checkbox', id: 'longOnly' }),
           ' 仅对长视频生效'
@@ -754,7 +946,6 @@
   /* ---------- 面板交互 ---------- */
 
   let ui = null;
-  let saveTimer = null;
   let hintTimer = null;
 
   function flash(msg) {
@@ -764,9 +955,9 @@
     hintTimer = setTimeout(() => { try { ui.hint.textContent = '修改后自动保存'; } catch (e) { /* ignore */ } }, 1600);
   }
 
-  function scheduleSave() {
-    if (saveTimer) clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => { saveSettings(); flash('已保存 ✓'); }, 300);
+  function savePanelChanges() {
+    saveSettings();
+    flash('已保存 ✓');
   }
 
   function togglePanel(force) {
@@ -799,6 +990,12 @@
     ui.speedEnabled.checked = !!settings.video.speedEnabled;
     ui.rateRange.value = settings.video.rate;
     ui.rateVal.textContent = formatRate(settings.video.rate);
+    const transport = document.querySelector('.xgplayer-playing video[usewcs], .xgplayer-playing video#video-track');
+    const choices = transport?.closest('.xgplayer')?.querySelectorAll('xg-playbackrate li[cname]');
+    const rateHint = shadow.querySelector('#playerRates');
+    rateHint.hidden = !choices?.length;
+    rateHint.textContent = choices?.length ? '当前播放器支持 ' +
+      Array.from(choices, item => Number(item.getAttribute('cname'))).sort((a, b) => a - b).map(formatRate).join('、') : '';
     ui.longOnly.checked = !!settings.video.longOnly;
     ui.longMin.value = settings.video.longMinSec;
     ui.longMin.disabled = !settings.video.longOnly;
@@ -826,7 +1023,7 @@
       ui.rateVal.textContent = formatRate(settings.video.rate);
     }
     applyVideoSettings('speed');
-    scheduleSave();
+    savePanelChanges();
   }
 
   function onScanAllClick() {
@@ -846,7 +1043,7 @@
     ui.kwInput.value = '';
     applySidebar();
     renderHiddenList();
-    scheduleSave();
+    savePanelChanges();
   }
 
   function onTabKwAdd() {
@@ -856,13 +1053,13 @@
     ui.tabKwInput.value = '';
     applyTabs();
     renderTabHiddenList();
-    scheduleSave();
+    savePanelChanges();
   }
 
   function onLinkAdd() {
     settings.sidebar.customLinks.push({ emoji: '🔗', title: '', url: '' });
     renderLinkList(true);
-    scheduleSave();
+    savePanelChanges();
   }
 
   function onReset() {
@@ -898,7 +1095,7 @@
           if (i > -1) arr.splice(i, 1);
         }
         applySidebar();
-        scheduleSave();
+        savePanelChanges();
       });
       ui.hiddenList.appendChild(h('label', { class: 'chk' }, cb, ' ', label));
     });
@@ -926,7 +1123,7 @@
           if (i > -1) arr.splice(i, 1);
         }
         applyTabs();
-        scheduleSave();
+        savePanelChanges();
       });
       ui.tabHiddenList.appendChild(h('label', { class: 'chk' }, cb, ' ', label));
     });
@@ -939,13 +1136,13 @@
       const em = h('input', { type: 'text', class: 'inp-emoji', value: link.emoji || '', placeholder: '🔗' });
       const ti = h('input', { type: 'text', class: 'inp-title', value: link.title || '', placeholder: '标题' });
       const ur = h('input', { type: 'text', class: 'inp-url', value: link.url || '', placeholder: 'https://...' });
-      em.addEventListener('input', () => { link.emoji = em.value.trim(); scheduleSave(); renderCustomLinks(); });
-      ti.addEventListener('input', () => { link.title = ti.value; scheduleSave(); renderCustomLinks(); });
-      ur.addEventListener('input', () => { link.url = ur.value.trim(); scheduleSave(); renderCustomLinks(); });
+      em.addEventListener('input', () => { link.emoji = em.value.trim(); savePanelChanges(); renderCustomLinks(); });
+      ti.addEventListener('input', () => { link.title = ti.value; savePanelChanges(); renderCustomLinks(); });
+      ur.addEventListener('input', () => { link.url = ur.value.trim(); savePanelChanges(); renderCustomLinks(); });
       const del = h('button', { class: 'mini danger', text: '✕', title: '删除' });
       del.addEventListener('click', () => {
         settings.sidebar.customLinks.splice(idx, 1);
-        scheduleSave();
+        savePanelChanges();
         renderLinkList();
         renderCustomLinks();
       });
@@ -959,40 +1156,40 @@
     u.speedEnabled.addEventListener('change', () => {
       settings.video.speedEnabled = u.speedEnabled.checked;
       applyVideoSettings('speed');
-      scheduleSave();
+      savePanelChanges();
     });
     u.rateRange.addEventListener('input', () => setRate(u.rateRange.value));
     u.longOnly.addEventListener('change', () => {
       settings.video.longOnly = u.longOnly.checked;
       u.longMin.disabled = !u.longOnly.checked;
       applyVideoSettings('speed');
-      scheduleSave();
+      savePanelChanges();
     });
     u.longMin.addEventListener('input', () => {
       const n = parseInt(u.longMin.value, 10);
       settings.video.longMinSec = isFinite(n) ? clamp(n, 1, 86400) : 60;
       applyVideoSettings('speed');
-      scheduleSave();
+      savePanelChanges();
     });
     u.unmute.addEventListener('change', () => {
       settings.video.unmuteEnabled = u.unmute.checked;
       applyVideoSettings('sound');
-      scheduleSave();
+      savePanelChanges();
     });
     u.volRange.addEventListener('input', () => {
       settings.video.volume = parseFloat(u.volRange.value);
       u.volVal.textContent = Math.round(settings.video.volume * 100) + '%';
       applyVideoSettings('sound');
-      scheduleSave();
+      savePanelChanges();
     });
     u.newTab.addEventListener('change', () => {
       settings.sidebar.openInNewTab = u.newTab.checked;
-      scheduleSave();
+      savePanelChanges();
       renderCustomLinks();
     });
     u.hideAllTabs.addEventListener('change', () => {
       settings.tabs.hideAll = u.hideAllTabs.checked;
-      scheduleSave();
+      savePanelChanges();
       applyTabs();
     });
     document.addEventListener('keydown', (e) => {
