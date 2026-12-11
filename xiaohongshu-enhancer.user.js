@@ -2,7 +2,7 @@
 // @name         小红书网页版体验增强
 // @name:en      Xiaohongshu Web Enhancer
 // @namespace    https://github.com/waynegeng/xiaohongshu-web-enhancer
-// @version      1.8.2
+// @version      1.8.3
 // @description  自定义侧边栏、隐藏推荐标签、视频自动倍速、自动开启声音，右上角折叠式设置面板
 // @description:en  Custom sidebar & recommendation tabs, auto video speed, auto unmute, collapsible settings panel
 // @author       waynegeng
@@ -25,7 +25,7 @@
 (function () {
   'use strict';
 
-  console.log('[XHS-Enh] 脚本已加载 (v1.8.2)');
+  console.log('[XHS-Enh] 脚本已加载 (v1.8.3)');
 
   /* ============================================================
    * 1. 常量与默认设置
@@ -427,6 +427,9 @@
    * ============================================================ */
 
   const speedOverrides = new WeakMap();
+  const manualRateSources = new WeakMap();
+  const nativeRateGestures = new WeakMap();
+  const RATE_MENU = 'xg-playbackrate, .xgplayer-playbackrate';
   const soundStarts = new WeakMap();
   const xhsPlayers = new WeakMap();
   let soundNeedsGesture = false;
@@ -441,6 +444,45 @@
     return video.matches('#video-track, [usewcs]') && !!video.closest('.xgplayer');
   }
 
+  function activeVideo() {
+    const videos = Array.from(document.querySelectorAll('video')).filter(video =>
+      isMainPlayer(video) && (mediaSource(video) || video.readyState || video.closest('.xgplayer')) &&
+      (video.closest('.xgplayer') || video).getClientRects().length);
+    return videos.find(video => (!video.paused && !video.ended) || video.closest('.xgplayer-playing')) || videos[0];
+  }
+
+  function mediaSource(video) {
+    return video?.srcObject || video?.currentSrc;
+  }
+
+  function desiredRate(video, duration) {
+    const config = settings.video;
+    const manual = manualRateSources.get(video);
+    if ((manual && manual.source === mediaSource(video) && manual.path === location.pathname) ||
+        (config.speedEnabled && (!config.longOnly || duration >= config.longMinSec))) {
+      return clamp(Number(config.rate) || 1, 0.5, 4);
+    }
+  }
+
+  function selectedRate(menu) {
+    const item = menu.querySelector('li.selected[cname]') || menu.querySelector('li[cname] .selected')?.closest('li');
+    return Number(item?.getAttribute('cname'));
+  }
+
+  function nearestRateOption(menu, rate) {
+    let nearest;
+    let distance = Infinity;
+    for (const item of menu.querySelectorAll('li[cname]')) {
+      const value = Number(item.getAttribute('cname'));
+      const delta = Math.abs(value - rate);
+      if (value > 0 && (delta < distance || (delta === distance && value < rate))) {
+        nearest = item;
+        distance = delta;
+      }
+    }
+    return nearest;
+  }
+
   function playerDuration(root, video) {
     if (video && Number.isFinite(video.duration) && video.duration > 0) return video.duration;
     const clock = root.querySelector('xg-time .xgplayer-time-current + span');
@@ -452,32 +494,55 @@
   function xhsState(root) {
     let state = xhsPlayers.get(root);
     const video = root.querySelector('video');
-    const source = video?.srcObject || video?.currentSrc;
+    const source = mediaSource(video);
     if (!state || state.video !== video || state.source !== source) {
-      state = { video, source, nextVolumeAttempt: 0 };
+      // 同一套控件可连续播放多条笔记。短视频仍需能撤回上一条由脚本应用的档位。
+      state = { video, source, nextVolumeAttempt: 0, originalRate: state?.originalRate, appliedRate: state?.appliedRate };
       xhsPlayers.set(root, state);
     }
     return state;
   }
 
   function syncPlayerSpeed(root, state) {
-    if (state.manualSpeed) return;
-    const menu = root.querySelector('xg-playbackrate, .xgplayer-playbackrate');
+    if (state.rateGesture) return;
+    const menu = root.querySelector(RATE_MENU);
     if (!menu) return;
-    const config = settings.video;
-    const selected = Number(menu.querySelector('li.selected[cname]')?.getAttribute('cname'));
+    const selected = selectedRate(menu);
     const duration = playerDuration(root, state.video);
-    if (config.longOnly && !Number.isFinite(duration)) return;
-    const enabled = config.speedEnabled && (!config.longOnly || duration >= config.longMinSec);
-    const rate = enabled ? Number(config.rate) : state.originalRate;
-    if (!Number.isFinite(rate) || selected === rate) return;
-    if (!enabled && selected !== state.appliedRate) return;
-    const option = Array.from(menu.querySelectorAll('li[cname]')).find(item => Number(item.getAttribute('cname')) === rate);
-    if (option) {
-      if (state.originalRate == null) state.originalRate = selected || 1;
-      state.appliedRate = enabled ? rate : undefined;
-      option.click();
-    }
+    const desired = desiredRate(state.video, duration);
+    if (desired == null && (state.appliedRate == null || selected !== state.appliedRate ||
+        (settings.video.speedEnabled && settings.video.longOnly && !Number.isFinite(duration)))) return;
+    const option = nearestRateOption(menu, desired ?? state.originalRate);
+    if (!option) return;
+    const rate = Number(option.getAttribute('cname'));
+    const video = state.video;
+    if (rate === selected && (!video || transportOnly(video) || video.playbackRate === rate)) return;
+    if (state.originalRate == null) state.originalRate = selected || 1;
+    state.appliedRate = desired == null ? undefined : rate;
+    option.click();
+  }
+
+  function readRateGesture(event, root, state, menu) {
+    if (event.type === 'pointerdown' || (event.type === 'keydown' && !['Enter', ' '].includes(event.key))) return;
+    const before = selectedRate(menu);
+    const item = event.target.closest('li[cname]');
+    const gesture = {};
+    state.rateGesture = gesture;
+    // SDK 会在自己的 click / touchend 处理器里改档，并阻止冒泡。
+    // 等处理器执行后读取结果，此前媒体事件和重绘都不能写回旧倍速。
+    setTimeout(() => {
+      if (state.rateGesture !== gesture) return;
+      delete state.rateGesture;
+      if (!root.isConnected || xhsState(root) !== state || !menu.isConnected) return;
+      // 新皮肤点到文字或勾号时，有时只给子元素加 selected。由原菜单统一更新整行。
+      if (item && !item.matches('.selected') && menu.contains(item)) item.click();
+      const rate = selectedRate(menu);
+      if (Number.isFinite(rate) && (item || rate !== before)) {
+        if (state.originalRate == null) state.originalRate = before || 1;
+        state.appliedRate = rate;
+        setRate(rate, state.video);
+      }
+    }, 0);
   }
 
   function syncPlayerSound(root, state) {
@@ -537,6 +602,7 @@
       frame = 0;
       for (const root of pending) syncXhsPlayer(root);
       pending.clear();
+      if (ui?.panel.classList.contains('open')) renderRateControls();
     }
     function queue(root) {
       pending.add(root);
@@ -550,7 +616,7 @@
         if (root) {
           queue(root);
         } else if (record.type === 'childList') {
-          for (const node of record.addedNodes) {
+          for (const node of [...record.addedNodes, ...record.removedNodes]) {
             if (node.nodeType !== 1) continue;
             if (node.matches('.xgplayer')) queue(node);
             else node.querySelectorAll('.xgplayer').forEach(queue);
@@ -567,14 +633,17 @@
   }
 
   function syncSpeed(video) {
-    const config = settings.video;
-    const eligible = !config.longOnly ||
-      (Number.isFinite(video.duration) && video.duration >= config.longMinSec);
-    if (!config.speedEnabled || !eligible) {
+    const root = video.closest('.xgplayer');
+    if (root?.querySelector(RATE_MENU)?.querySelector('li[cname]')) {
+      syncPlayerSpeed(root, xhsState(root));
+      return;
+    }
+    if (transportOnly(video)) return;
+    const rate = desiredRate(video, video.duration);
+    if (rate == null) {
       releaseSpeed(video);
       return;
     }
-    const rate = clamp(Number(config.rate) || 1, 0.5, 4);
     if (video.playbackRate === rate) return;
     const previous = speedOverrides.get(video);
     speedOverrides.set(video, { original: previous ? previous.original : video.playbackRate, rate });
@@ -635,16 +704,24 @@
   function handleMediaEvent(event) {
     const video = event.target;
     if (video.localName !== 'video') return;
-    if (transportOnly(video)) return;
     if (event.type === 'emptied' || event.type === 'loadstart') {
+      manualRateSources.delete(video);
+      nativeRateGestures.delete(video);
+      if (transportOnly(video)) return;
       soundStarts.delete(video);
       releaseSpeed(video);
       return;
     }
+    if (transportOnly(video) || !isMainPlayer(video)) return;
+    if (event.type === 'ratechange' && performance.now() < nativeRateGestures.get(video) &&
+        video.playbackRate !== settings.video.rate && !video.closest('.xgplayer')?.querySelector(RATE_MENU)) {
+      nativeRateGestures.delete(video);
+      setRate(video.playbackRate, video);
+    }
+    if (event.type === 'ratechange' && ui?.panel.classList.contains('open')) renderRateControls();
     if (video.paused || video.ended) return;
     // 已在文档外开始播放的节点，挂载后可从第一帧补上设置。
     if (event.type === 'timeupdate' && soundStarts.has(video)) return;
-    if (!isMainPlayer(video)) return;
     if (event.type !== 'volumechange') syncSpeed(video);
     if (event.type !== 'ratechange') syncSound(video, event.type);
   }
@@ -652,6 +729,8 @@
   function handleVideoGesture(event) {
     if (!event.isTrusted) return;
     const target = event.target;
+    // Chromium 自带的倍速菜单消费指针事件，在改速前向 video 发出 input。
+    if (event.type === 'input' && !(target.localName === 'video' && target.controls)) return;
     const volumeKey = event.type === 'keydown' && /^(m|ArrowUp|ArrowDown|AudioVolume.*)$/i.test(event.key) &&
       !target.closest?.('input, textarea, [contenteditable="true"]');
     const controlInput = event.type !== 'keydown' || /^( |Enter|Arrow\w+|Home|End)$/.test(event.key);
@@ -661,11 +740,15 @@
     if (sdkRoot) {
       const state = xhsState(sdkRoot);
       if (volumeControl || volumeKey) state.manualSound = true;
-      if (target.closest?.('xg-playbackrate li[cname], .xgplayer-playbackrate li[cname]')) state.manualSpeed = true;
+      const menu = target.closest?.(RATE_MENU);
+      if (menu && isMainPlayer(sdkRoot)) readRateGesture(event, sdkRoot, state, menu);
     } else if (volumeKey) {
       document.querySelectorAll('.xgplayer-playing').forEach(root => { xhsState(root).manualSound = true; });
     }
     const nativeControl = event.type !== 'keydown' && target.localName === 'video' && target.controls;
+    if (target.localName === 'video' && target.controls && controlInput) {
+      nativeRateGestures.set(target, performance.now() + 1000);
+    }
     // 原生控件会把事件的 target 显示为 video。只在真实操作紧接着修改了音量时让出控制。
     if (nativeControl || volumeControl || volumeKey) {
       const player = target.closest?.('video, .xgplayer, .player-container, .video-container');
@@ -687,13 +770,14 @@
   }
 
   function applyVideoSettings(group) {
+    const videos = document.querySelectorAll('video');
+    if (group !== 'sound') videos.forEach(video => manualRateSources.delete(video));
     document.querySelectorAll('.xgplayer').forEach(root => {
       const state = xhsState(root);
-      if (group !== 'sound') state.manualSpeed = false;
       if (group !== 'speed') { state.manualSound = false; state.nextVolumeAttempt = 0; }
       syncXhsPlayer(root, group);
     });
-    document.querySelectorAll('video').forEach((video) => {
+    videos.forEach((video) => {
       if (video.paused || video.ended || !isMainPlayer(video) || transportOnly(video)) return;
       if (group !== 'sound') syncSpeed(video);
       if (group !== 'speed') syncSound(video, 'settings');
@@ -707,7 +791,7 @@
       'volumechange', 'loadstart', 'emptied', 'timeupdate']) {
       document.addEventListener(type, handleMediaEvent, true);
     }
-    for (const type of ['pointerdown', 'click', 'keydown']) {
+    for (const type of ['pointerdown', 'click', 'touchend', 'keydown', 'input']) {
       document.addEventListener(type, handleVideoGesture, true);
     }
     applyVideoSettings();
@@ -776,6 +860,7 @@
     button.danger { background: #fff; color: #ff2442; }
     .quick { gap: 4px; }
     .quick button { padding: 3px 9px; }
+    .quick button[aria-pressed=false] { background: #fff; color: #ff2442; }
     .hid-list { max-height: 160px; overflow-y: auto; border: 1px solid #f0f0f0; border-radius: 8px; padding: 4px 8px; }
     .hid-list .chk { margin: 4px 0; font-size: 12px; }
     .muted { color: #bbb; font-size: 12px; padding: 4px 0; }
@@ -877,15 +962,10 @@
         ),
         h('div', { class: 'row' },
           h('span', { class: 'lab', text: '倍速' }),
-          h('input', { type: 'range', id: 'rateRange', min: '0.5', max: '4', step: '0.25' }),
+          h('input', { type: 'range', id: 'rateRange', min: '0.5', max: '4', step: '0.25', 'aria-label': '播放倍速' }),
           h('span', { class: 'val', id: 'rateVal', text: '1.5x' })
         ),
-        h('div', { class: 'row quick' },
-          [1, 1.25, 1.5, 2, 3].map((r) =>
-            h('button', { 'data-rate': String(r), text: r + 'x', onclick: () => setRate(r) })
-          )
-        ),
-        h('div', { class: 'sub', id: 'playerRates' }),
+        h('div', { class: 'row quick', id: 'rateButtons' }),
         h('label', { class: 'chk' },
           h('input', { type: 'checkbox', id: 'longOnly' }),
           ' 仅对长视频生效'
@@ -927,6 +1007,7 @@
       speedEnabled: shadow.querySelector('#speedEnabled'),
       rateRange: shadow.querySelector('#rateRange'),
       rateVal: shadow.querySelector('#rateVal'),
+      rateButtons: shadow.querySelector('#rateButtons'),
       longOnly: shadow.querySelector('#longOnly'),
       longMin: shadow.querySelector('#longMin'),
       unmute: shadow.querySelector('#unmute'),
@@ -988,14 +1069,7 @@
   function syncPanel() {
     if (!ui) return;
     ui.speedEnabled.checked = !!settings.video.speedEnabled;
-    ui.rateRange.value = settings.video.rate;
-    ui.rateVal.textContent = formatRate(settings.video.rate);
-    const transport = document.querySelector('.xgplayer-playing video[usewcs], .xgplayer-playing video#video-track');
-    const choices = transport?.closest('.xgplayer')?.querySelectorAll('xg-playbackrate li[cname]');
-    const rateHint = shadow.querySelector('#playerRates');
-    rateHint.hidden = !choices?.length;
-    rateHint.textContent = choices?.length ? '当前播放器支持 ' +
-      Array.from(choices, item => Number(item.getAttribute('cname'))).sort((a, b) => a - b).map(formatRate).join('、') : '';
+    renderRateControls();
     ui.longOnly.checked = !!settings.video.longOnly;
     ui.longMin.value = settings.video.longMinSec;
     ui.longMin.disabled = !settings.video.longOnly;
@@ -1016,14 +1090,40 @@
     return (Math.round(r * 100) / 100) + 'x';
   }
 
-  function setRate(r) {
-    settings.video.rate = clamp(parseFloat(r) || 1, 0.5, 4);
-    if (ui) {
-      ui.rateRange.value = settings.video.rate;
-      ui.rateVal.textContent = formatRate(settings.video.rate);
+  function renderRateControls() {
+    if (!ui) return;
+    const video = activeVideo();
+    const menu = video?.closest('.xgplayer')?.querySelector(RATE_MENU);
+    const options = menu ? Array.from(menu.querySelectorAll('li[cname]'), li => Number(li.getAttribute('cname')))
+      .filter(rate => rate > 0).sort((a, b) => a - b) : [];
+    const actual = options.length ? selectedRate(menu) : video?.playbackRate;
+    const rate = actual || settings.video.rate;
+    const choices = options.length ? options : [1, 1.25, 1.5, 2, 3];
+    ui.rateRange.hidden = !!options.length;
+    ui.rateRange.value = rate;
+    const label = formatRate(rate);
+    if (ui.rateVal.textContent !== label) ui.rateVal.textContent = label;
+    if (ui.rateButtons.dataset.choices !== choices.join(',')) {
+      ui.rateButtons.dataset.choices = choices.join(',');
+      ui.rateButtons.replaceChildren(...choices.map(value =>
+        h('button', { type: 'button', 'data-rate': value, text: formatRate(value), onclick: () => setRate(value) })));
     }
-    applyVideoSettings('speed');
-    savePanelChanges();
+    for (const button of ui.rateButtons.children) {
+      button.setAttribute('aria-pressed', String(Number(button.dataset.rate) === rate));
+    }
+  }
+
+  function setRate(value, video = activeVideo()) {
+    const rate = Number(value);
+    if (!Number.isFinite(rate) || rate < 0.5 || rate > 4) return;
+    const changed = settings.video.rate !== rate;
+    settings.video.rate = rate;
+    if (video) {
+      manualRateSources.set(video, { source: mediaSource(video), path: location.pathname });
+      syncSpeed(video);
+    }
+    renderRateControls();
+    if (changed) savePanelChanges();
   }
 
   function onScanAllClick() {
