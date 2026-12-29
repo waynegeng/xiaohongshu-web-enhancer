@@ -77,7 +77,7 @@
 3. 填写基本信息：
    - **名称**：小红书网页版体验增强
    - **描述**：自定义侧边栏、隐藏推荐标签、视频自动倍速、自动开启声音
-   - **许可证**：`LicenseRef-MITNC-1.0`
+   - **许可证**：`MIT`
 4. 「代码」来源建议填**同步 URL**：`https://raw.githubusercontent.com/waynegeng/xiaohongshu-web-enhancer/main/xiaohongshu-enhancer.user.js`
    （或直接粘贴代码，之后手动同步）
 5. 提交后，以后每次在本仓库更新代码，到脚本页面的「代码」标签点「同步」，或启用自动同步
@@ -112,6 +112,6 @@
 
 ## 📄 许可证
 
-自本次修订起，waynegeng 的原创部分采用 [MITNC-1.0](LICENSE)（MIT + NO CLAUDE）。排除对象及使用限制见第 2 条。历史版本沿用原许可，第三方内容按各自条款使用。
+waynegeng 的原创部分采用 [MIT 许可证](LICENSE)。历史版本和第三方内容保留各自的许可。
 
-Xiaohongshu Evolved contributors 的原有部分保留 [MIT 许可与版权声明](licenses/Xiaohongshu-Evolved-MIT.txt)。独立下载的脚本已内嵌两份声明。
+Xiaohongshu Evolved contributors 的原有部分保留 [MIT 许可与版权声明](licenses/Xiaohongshu-Evolved-MIT.txt)。独立下载的脚本已内嵌 MIT 许可全文及双方的版权声明。
